@@ -15,22 +15,22 @@ import (
 )
 
 var (
-	user32                    = windows.NewLazySystemDLL("user32.dll")
-	procGetForegroundWindow   = user32.NewProc("GetForegroundWindow")
-	procSetForegroundWindow   = user32.NewProc("SetForegroundWindow")
-	procGetClassNameW         = user32.NewProc("GetClassNameW")
-	procGetWindowThreadProcID = user32.NewProc("GetWindowThreadProcessId")
-	procSetWindowPos          = user32.NewProc("SetWindowPos")
-	procMonitorFromWindow     = user32.NewProc("MonitorFromWindow")
-	procGetMonitorInfoW       = user32.NewProc("GetMonitorInfoW")
+	user32                           = windows.NewLazySystemDLL("user32.dll")
+	procGetForegroundWindow          = user32.NewProc("GetForegroundWindow")
+	procSetForegroundWindow          = user32.NewProc("SetForegroundWindow")
+	procGetClassNameW                = user32.NewProc("GetClassNameW")
+	procGetWindowThreadProcID        = user32.NewProc("GetWindowThreadProcessId")
+	procSetWindowPos                 = user32.NewProc("SetWindowPos")
+	procMonitorFromWindow            = user32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW              = user32.NewProc("GetMonitorInfoW")
+	procSetThreadDpiAwarenessContext = user32.NewProc("SetThreadDpiAwarenessContext")
 )
 
 const (
-	swpShowWindow     = 0x0040
-	swpAsyncWindowPos = 0x4000
-
-	hwndTop                 = 0 // HWND_TOP: top of non-topmost Z-order
-	monitorDefaultToNearest = 2
+	swpShowWindow            = 0x0040
+	hwndTop                  = 0 // HWND_TOP: top of non-topmost Z-order
+	monitorDefaultToNearest  = 2
+	dpiAwarenessPerMonitorV2 = ^uintptr(3) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4)
 )
 
 type winRect struct {
@@ -273,55 +273,69 @@ func ExtractHWND(e app.ViewEvent) uintptr {
 	return 0
 }
 
-// GetMaxOverlaySize returns the maximum allowed width/height on the monitor containing parentHWND.
-func GetMaxOverlaySize(parentHWND uintptr, margin int) (int, int) {
-	area, ok := getMonitorWorkArea(parentHWND)
-	if !ok {
-		return 800, 600
+func withPerMonitorDPI(fn func()) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	prev, _, _ := procSetThreadDpiAwarenessContext.Call(dpiAwarenessPerMonitorV2)
+	if prev != 0 {
+		defer procSetThreadDpiAwarenessContext.Call(prev)
 	}
-	m := int32(margin)
-	maxW := max(1, (area.Right-area.Left)-2*m)
-	maxH := max(1, (area.Bottom-area.Top)-2*m)
-	return int(maxW), int(maxH)
+	fn()
 }
 
-// PlaceWindow sizes the overlay to its measured content (clamped to margin) and centers it on the active monitor.
+func GetMaxOverlaySize(parentHWND uintptr, margin int) (int, int) {
+	maxW, maxH := 800, 600
+	withPerMonitorDPI(func() {
+		area, ok := getMonitorWorkArea(parentHWND)
+		if !ok {
+			return
+		}
+		m := int32(margin)
+		maxW = int(max(1, (area.Right-area.Left)-2*m))
+		maxH = int(max(1, (area.Bottom-area.Top)-2*m))
+	})
+	return maxW, maxH
+}
+
 func PlaceWindow(hwnd, parentHWND uintptr, contentW, contentH, margin int) {
 	if hwnd == 0 {
 		return
 	}
 
-	area, ok := getMonitorWorkArea(parentHWND)
-	if !ok {
-		log.Println("failed to read monitor work area")
-		return
-	}
+	withPerMonitorDPI(func() {
+		area, ok := getMonitorWorkArea(parentHWND)
+		if !ok {
+			log.Println("failed to read monitor work area")
+			return
+		}
 
-	screenW := area.Right - area.Left
-	screenH := area.Bottom - area.Top
-	m := int32(margin)
+		screenW := area.Right - area.Left
+		screenH := area.Bottom - area.Top
+		m := int32(margin)
 
-	maxW := max(1, screenW-2*m)
-	maxH := max(1, screenH-2*m)
+		maxW := max(1, screenW-2*m)
+		maxH := max(1, screenH-2*m)
 
-	w := min(int32(contentW), maxW)
-	h := min(int32(contentH), maxH)
+		w := min(int32(contentW), maxW)
+		h := min(int32(contentH), maxH)
 
-	x := area.Left + (screenW-w)/2
-	y := area.Top + (screenH-h)/2
+		x := area.Left + (screenW-w)/2
+		y := area.Top + (screenH-h)/2
 
-	ret, _, err := procSetWindowPos.Call(
-		hwnd,
-		hwndTop,
-		uintptr(x),
-		uintptr(y),
-		uintptr(w),
-		uintptr(h),
-		swpShowWindow|swpAsyncWindowPos,
-	)
-	if ret == 0 {
-		log.Printf("SetWindowPos failed: %v", err)
-	}
+		ret, _, err := procSetWindowPos.Call(
+			hwnd,
+			hwndTop,
+			uintptr(x),
+			uintptr(y),
+			uintptr(w),
+			uintptr(h),
+			swpShowWindow,
+		)
+		if ret == 0 {
+			log.Printf("SetWindowPos failed: %v", err)
+		}
+	})
 }
 
 // getMonitorWorkArea returns the usable screen rect (excluding the taskbar) for the monitor containing hwnd.

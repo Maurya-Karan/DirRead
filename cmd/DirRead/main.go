@@ -158,10 +158,13 @@ func runWindow(w *app.Window, parentHWND uintptr, folderPath string, onHWND func
 			}
 
 			dims := ui.Layout(gtx, th, image.Pt(maxW, maxH), func(item view.ActionItem) {
-				log.Printf("Clicked: %s (%s)", item.Title, item.Path)
+				log.Printf("Clicked: %s (%s)", item.Title, item.Tooltip)
 			})
 
 			// Wait until Gio has a real surface size before placing
+			if !placed {
+				log.Printf("frame check: hwnd=%v e.Size=%v dims.Size=%v", hwnd, e.Size, dims.Size)
+			}
 			if !placed && hwnd != 0 && e.Size.X > 0 && e.Size.Y > 0 && dims.Size.X > 0 && dims.Size.Y > 0 {
 				placed = true
 				go windows.PlaceWindow(hwnd, parentHWND, dims.Size.X, dims.Size.Y, overlayMargin)
