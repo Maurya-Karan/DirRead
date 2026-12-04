@@ -4,10 +4,12 @@ package handlers
 
 import (
 	"errors"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"dirread/internal/types"
@@ -35,10 +37,33 @@ var (
 	user32                  = windows.NewLazySystemDLL("user32.dll")
 	procGetForegroundWindow = user32.NewProc("GetForegroundWindow")
 	procGetClassNameW       = user32.NewProc("GetClassNameW")
+	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
+	procShowWindow          = user32.NewProc("ShowWindow")
+	procIsIconic            = user32.NewProc("IsIconic")
 
 	cabinetClass = [...]uint16{'C', 'a', 'b', 'i', 'n', 'e', 't', 'W', 'C', 'l', 'a', 's', 's'}
 	exploreClass = [...]uint16{'E', 'x', 'p', 'l', 'o', 'r', 'e', 'W', 'C', 'l', 'a', 's', 's'}
 )
+
+const swRestore = 9
+
+var expHWND atomic.Uintptr
+
+func Open(path string, isDir bool) error {
+	if isDir {
+		if hwnd := expHWND.Load(); hwnd != 0 {
+			var navigated bool
+			err := runOnCOM(func(shell *ole.IDispatch) error {
+				navigated = navigateExplorerCOM(shell, hwnd, path)
+				return nil
+			})
+			if err == nil && navigated {
+				return nil
+			}
+		}
+	}
+	return ShellOpen(path)
+}
 
 // SelectedFolders returns the full paths of all real folders currently
 // highlighted inside the active File Explorer window.
@@ -47,7 +72,7 @@ func SelectedFolders() ([]string, error) {
 	if fg == 0 || !isExplorerWindow(fg) {
 		return nil, nil
 	}
-
+	expHWND.Store(fg)
 	var selected []string
 	err := runOnCOM(func(shell *ole.IDispatch) error {
 		winsVar, err := oleutil.CallMethod(shell, "Windows")
@@ -307,6 +332,162 @@ func createShell() (*ole.IDispatch, error) {
 	}
 	defer unknown.Release()
 	return unknown.QueryInterface(ole.IID_IDispatch)
+}
+
+// ShellOpen opens a file with its default application, or opens a folder in a new Explorer window.
+func ShellOpen(path string) error {
+	verbPtr, err := windows.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	pathPtr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	return windows.ShellExecute(0, verbPtr, pathPtr, nil, nil, windows.SW_SHOWNORMAL)
+}
+
+// navigateExplorerCOM MUST be called from your dedicated COM worker goroutine
+// (the same locked OS thread that created the cached Shell.Application IDispatch).
+func navigateExplorerCOM(shellApp *ole.IDispatch, targetHWND uintptr, folderPath string) bool {
+	if shellApp == nil || targetHWND == 0 {
+		return false
+	}
+
+	windowsVar, err := oleutil.CallMethod(shellApp, "Windows")
+	if err != nil {
+		return false
+	}
+	defer windowsVar.Clear()
+
+	winList := windowsVar.ToIDispatch()
+	if winList == nil {
+		return false
+	}
+
+	countVar, err := oleutil.GetProperty(winList, "Count")
+	if err != nil {
+		return false
+	}
+	count := int(countVar.Val)
+	countVar.Clear()
+
+	parentPath := filepath.Clean(filepath.Dir(folderPath))
+	var fallbackIdx = -1
+
+	// Pass 1: find the exact matching HWND (preferring the matching tab on Win11).
+	for i := 0; i < count; i++ {
+		itemVar, err := oleutil.CallMethod(winList, "Item", i)
+		if err != nil {
+			continue
+		}
+		winDisp := itemVar.ToIDispatch()
+		if winDisp == nil {
+			itemVar.Clear()
+			continue
+		}
+
+		hwndVar, err := oleutil.GetProperty(winDisp, "HWND")
+		if err != nil {
+			itemVar.Clear()
+			continue
+		}
+		winHWND := uintptr(hwndVar.Val)
+		hwndVar.Clear()
+
+		if winHWND != targetHWND {
+			itemVar.Clear()
+			continue
+		}
+
+		if fallbackIdx == -1 {
+			fallbackIdx = i
+		}
+
+		// On Win11 multi-tab Explorer, verify this tab is showing the parent folder.
+		if tabPath := getExplorerTabPath(winDisp); tabPath != "" && strings.EqualFold(filepath.Clean(tabPath), parentPath) {
+			res, navErr := oleutil.CallMethod(winDisp, "Navigate2", folderPath)
+			if res != nil {
+				res.Clear()
+			}
+			itemVar.Clear()
+			if navErr == nil {
+				focusWindow(targetHWND)
+				return true
+			}
+			return false
+		}
+
+		itemVar.Clear()
+	}
+
+	// Pass 2: fallback to the first window matching targetHWND.
+	if fallbackIdx >= 0 {
+		itemVar, err := oleutil.CallMethod(winList, "Item", fallbackIdx)
+		if err == nil {
+			if winDisp := itemVar.ToIDispatch(); winDisp != nil {
+				res, navErr := oleutil.CallMethod(winDisp, "Navigate2", folderPath)
+				if res != nil {
+					res.Clear()
+				}
+				itemVar.Clear()
+				if navErr == nil {
+					focusWindow(targetHWND)
+					return true
+				}
+				return false
+			}
+			itemVar.Clear()
+		}
+	}
+
+	return false
+}
+
+func getExplorerTabPath(winDisp *ole.IDispatch) string {
+	docVar, err := oleutil.GetProperty(winDisp, "Document")
+	if err != nil {
+		return ""
+	}
+	defer docVar.Clear()
+	doc := docVar.ToIDispatch()
+	if doc == nil {
+		return ""
+	}
+
+	folderVar, err := oleutil.GetProperty(doc, "Folder")
+	if err != nil {
+		return ""
+	}
+	defer folderVar.Clear()
+	folder := folderVar.ToIDispatch()
+	if folder == nil {
+		return ""
+	}
+
+	selfVar, err := oleutil.GetProperty(folder, "Self")
+	if err != nil {
+		return ""
+	}
+	defer selfVar.Clear()
+	self := selfVar.ToIDispatch()
+	if self == nil {
+		return ""
+	}
+
+	pathVar, err := oleutil.GetProperty(self, "Path")
+	if err != nil {
+		return ""
+	}
+	defer pathVar.Clear()
+	return pathVar.ToString()
+}
+
+func focusWindow(hwnd uintptr) {
+	if r, _, _ := procIsIconic.Call(hwnd); r != 0 {
+		procShowWindow.Call(hwnd, swRestore)
+	}
+	procSetForegroundWindow.Call(hwnd)
 }
 
 func GetKeys(s string) ([]hotkey.Modifier, hotkey.Key) {

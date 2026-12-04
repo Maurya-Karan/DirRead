@@ -29,7 +29,7 @@ func ListenKey(pf *config.Platform) error {
 	var isOpen atomic.Bool
 
 	th := material.NewTheme()
-	th.Face = font.Typeface("Roboto")
+	th.Face = font.Typeface("Segoe UI")
 
 	for {
 		kdown += 1
@@ -43,7 +43,7 @@ func ListenKey(pf *config.Platform) error {
 				w := new(app.Window)
 				w.Option(app.Decorated(false))
 				w.Option(app.Title("folder path"))
-				w.Option(app.MaxSize(unit.Dp(1200), unit.Dp(900)))
+				w.Option(app.MaxSize(unit.Dp(1600), unit.Dp(800)))
 				w.Option(app.MinSize(unit.Dp(300), unit.Dp(100)))
 				if err := handlers.Overlay(w, th); err != nil {
 					log.Fatal(err)

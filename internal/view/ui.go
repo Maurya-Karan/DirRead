@@ -6,10 +6,18 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"io"
 	"math"
 	"os"
+	"path/filepath"
+	"strings"
+	"time"
 
+	"gioui.org/io/clipboard"
+	"gioui.org/io/event"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/text"
@@ -24,45 +32,145 @@ type D = layout.Dimensions
 //go:embed assets/win_folder.png
 var folderPNG []byte
 
-//go:embed assets/win_file.png
+//go:embed assets/file.png
 var filePNG []byte
 
 // Shared layout constants in dp (used by both PreferredSize and Draw).
 const (
-	tileWDp        = 104
-	tileHDp        = 90
-	tileGapDp      = 4
-	cellWDp        = tileWDp + tileGapDp*2 // 112
-	cellHDp        = tileHDp + tileGapDp*2 // 98
+	tileWDp        = 100
+	tileHDp        = 88
+	tileGapDp      = 2
+	cellWDp        = tileWDp + tileGapDp*2 // 104 (multiple of 4)
+	cellHDp        = tileHDp + tileGapDp*2 // 92  (multiple of 4)
 	cardPadDp      = 7
-	borderDp       = 1
-	headerHDp      = 26
+	borderDp       = 0
+	headerHDp      = 30
 	emptyCardHDp   = 38
-	outerPadDp     = 8
-	secGapDp       = 8
-	masonryCols    = 4
-	masonryMaxRows = 3
+	outerPadDp     = 6
+	secGapDp       = 4
+	masonryCols    = 5
+	masonryMaxRows = 5
+	secCR          = 2
+	minWinWDp      = 300
+	maxWinWDp      = 1600
+	minWinHDp      = 100
+	maxWinHDp      = 720
 
-	minWinWDp = 300
-	maxWinWDp = 1200
-	minWinHDp = 100
-	maxWinHDp = 900
+	copiedFlashDuration = 1000 * time.Millisecond
 )
+
+// OpenAction represents a deferred right-click action on a tile.
+type OpenAction struct {
+	Path  string
+	IsDir bool
+}
+
+// tileInput tracks hover and multi-button clicks for a single tile without
+// interfering with parent widget.List scroll gestures.
+type tileInput struct {
+	tag        int
+	hovered    bool
+	pressedBtn pointer.Buttons
+}
+
+func (t *tileInput) update(gtx C, size image.Point) (leftClick, rightClick bool) {
+	for {
+		ev, ok := gtx.Event(pointer.Filter{
+			Target: &t.tag,
+			Kinds:  pointer.Enter | pointer.Leave | pointer.Press | pointer.Release | pointer.Cancel,
+		})
+		if !ok {
+			break
+		}
+		e, ok := ev.(pointer.Event)
+		if !ok {
+			continue
+		}
+
+		switch e.Kind {
+		case pointer.Enter:
+			t.hovered = true
+		case pointer.Leave:
+			t.hovered = false
+		case pointer.Cancel:
+			// Fires if a parent widget.List claims the gesture for scrolling.
+			t.hovered = false
+			t.pressedBtn = 0
+		case pointer.Press:
+			switch {
+			case e.Buttons.Contain(pointer.ButtonPrimary):
+				t.pressedBtn = pointer.ButtonPrimary
+			case e.Buttons.Contain(pointer.ButtonSecondary):
+				t.pressedBtn = pointer.ButtonSecondary
+			}
+		case pointer.Release:
+			inside := e.Position.X >= 0 && e.Position.Y >= 0 &&
+				e.Position.X < float32(size.X) && e.Position.Y < float32(size.Y)
+			if inside {
+				switch t.pressedBtn {
+				case pointer.ButtonPrimary:
+					leftClick = true
+				case pointer.ButtonSecondary:
+					rightClick = true
+				}
+			}
+			t.pressedBtn = 0
+		}
+	}
+	return leftClick, rightClick
+}
 
 type DirTree struct {
 	Paths []string
 	Dirs  [][]os.DirEntry
 
+	// OnOpen is invoked after the frame finishes when a tile is right-clicked.
+	// Keep OS-specific file opening / Explorer navigation inside this callback.
+	OnOpen func(path string, isDir bool)
+
 	folderIcon   paint.ImageOp
 	fileIcon     paint.ImageOp
 	imagesLoaded bool
 
-	canvasList widget.List
-	innerLists []widget.List
+	canvasList   widget.List
+	innerLists   []widget.List
+	tileInputs   [][]tileInput
+	headerInputs []tileInput
+	copiedUntil  []time.Time
+	pendingOpen  *OpenAction
 
 	// Cached 2-column masonry assignment.
 	colIndices    [2][]int
 	masonryCached bool
+}
+
+// syncState ensures per-section scroll lists, feedback timers, and per-tile pointer
+// trackers match the current Paths/Dirs slices without reallocating every frame.
+func (dirs *DirTree) syncState() {
+	n := len(dirs.Paths)
+
+	if len(dirs.innerLists) < n {
+		dirs.innerLists = append(dirs.innerLists, make([]widget.List, n-len(dirs.innerLists))...)
+	}
+	if len(dirs.copiedUntil) < n {
+		dirs.copiedUntil = append(dirs.copiedUntil, make([]time.Time, n-len(dirs.copiedUntil))...)
+	}
+	if len(dirs.headerInputs) < n {
+		dirs.headerInputs = append(dirs.headerInputs, make([]tileInput, n-len(dirs.headerInputs))...)
+	}
+	if len(dirs.tileInputs) < n {
+		dirs.tileInputs = append(dirs.tileInputs, make([][]tileInput, n-len(dirs.tileInputs))...)
+	}
+
+	for i := 0; i < n; i++ {
+		itemCount := 0
+		if i < len(dirs.Dirs) {
+			itemCount = len(dirs.Dirs[i])
+		}
+		if len(dirs.tileInputs[i]) != itemCount {
+			dirs.tileInputs[i] = make([]tileInput, itemCount)
+		}
+	}
 }
 
 // singleSectionMetrics computes a landscape-biased grid for a single folder
@@ -78,7 +186,6 @@ func singleSectionMetrics(itemCount int) (cols, visibleRows int) {
 	if itemCount <= 2 {
 		cols = itemCount
 	} else {
-		// Slightly landscape-biased (approx 4:3) so large folders fill the screen naturally.
 		cols = int(math.Ceil(math.Sqrt(float64(itemCount) * 1.25)))
 	}
 	cols = max(1, min(cols, min(itemCount, maxSingleCols)))
@@ -88,7 +195,6 @@ func singleSectionMetrics(itemCount int) (cols, visibleRows int) {
 	return cols, visibleRows
 }
 
-// masonrySectionHeight computes the height (in dp) of one card in 2-column masonry mode.
 func masonrySectionHeight(itemCount int) int {
 	if itemCount == 0 {
 		return emptyCardHDp
@@ -98,7 +204,6 @@ func masonrySectionHeight(itemCount int) int {
 	return headerHDp + visibleRows*cellHDp + cardPadDp*2 + borderDp*2
 }
 
-// buildMasonrySplit assigns each section to whichever of the 2 columns is currently shorter.
 func (dirs *DirTree) buildMasonrySplit() {
 	dirs.colIndices[0] = dirs.colIndices[0][:0]
 	dirs.colIndices[1] = dirs.colIndices[1][:0]
@@ -133,7 +238,6 @@ func (dirs *DirTree) PreferredSize() (unit.Dp, unit.Dp) {
 		return unit.Dp(minWinWDp), unit.Dp(minWinHDp)
 	}
 
-	// Single-section mode: frameless, expands up to 1200x900 as needed.
 	if n == 1 {
 		count := 0
 		if len(dirs.Dirs) > 0 {
@@ -145,17 +249,16 @@ func (dirs *DirTree) PreferredSize() (unit.Dp, unit.Dp) {
 
 		cols, visibleRows := singleSectionMetrics(count)
 		w := cols*cellWDp + outerPadDp*2 + 2
-		h := headerHDp + visibleRows*cellHDp + outerPadDp*2
+		h := headerHDp + visibleRows*(cellHDp+1) + outerPadDp*2
 
 		w = max(minWinWDp, min(w, maxWinWDp))
 		h = max(minWinHDp, min(h, maxWinHDp))
 		return unit.Dp(w), unit.Dp(h)
 	}
 
-	// 2-column masonry mode.
 	dirs.buildMasonrySplit()
 
-	cardChromeW := cardPadDp*2 + borderDp*2 + 2
+	cardChromeW := cardPadDp*2 + borderDp*2
 	colW := masonryCols*cellWDp + cardChromeW
 	totalW := colW*2 + secGapDp + outerPadDp*2
 
@@ -188,12 +291,19 @@ func (dirs *DirTree) Draw(gtx C, th *material.Theme) D {
 		dirs.imagesLoaded = true
 	}
 
-	if len(dirs.innerLists) < len(dirs.Paths) {
-		extra := make([]widget.List, len(dirs.Paths)-len(dirs.innerLists))
-		dirs.innerLists = append(dirs.innerLists, extra...)
+	dirs.syncState()
+	dims := dirSections(gtx, th, dirs)
+
+	// Dispatch right-click action safely after layout finishes.
+	if dirs.pendingOpen != nil {
+		act := *dirs.pendingOpen
+		dirs.pendingOpen = nil
+		if dirs.OnOpen != nil {
+			dirs.OnOpen(act.Path, act.IsDir)
+		}
 	}
 
-	return dirSections(gtx, th, dirs)
+	return dims
 }
 
 func dirSections(gtx C, th *material.Theme, dirs *DirTree) D {
@@ -204,7 +314,7 @@ func dirSections(gtx C, th *material.Theme, dirs *DirTree) D {
 		return layout.Center.Layout(gtx, lbl.Layout)
 	}
 
-	// Single-section mode: no double frame, uses the full window directly.
+	// Single-section mode: frameless, uses the full window directly.
 	if n == 1 {
 		var entries []os.DirEntry
 		if len(dirs.Dirs) > 0 {
@@ -213,17 +323,16 @@ func dirSections(gtx C, th *material.Theme, dirs *DirTree) D {
 		cols, _ := singleSectionMetrics(len(entries))
 
 		return layout.UniformInset(unit.Dp(outerPadDp)).Layout(gtx, func(gtx C) D {
-			return drawSectionContent(gtx, th, dirs.Paths[0], entries, cols, &dirs.innerLists[0], dirs)
+			return drawSectionContent(gtx, th, 0, entries, cols, dirs)
 		})
 	}
 
-	// 2-column masonry mode (uses cached split).
 	if !dirs.masonryCached {
 		dirs.buildMasonrySplit()
 	}
 
 	dirs.canvasList.Axis = layout.Vertical
-	return dirs.canvasList.Layout(gtx, 1, func(gtx C, _ int) D {
+	drawColumns := func(gtx C) D {
 		return layout.UniformInset(unit.Dp(outerPadDp)).Layout(gtx, func(gtx C) D {
 			return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 				layout.Flexed(1, func(gtx C) D {
@@ -235,6 +344,20 @@ func dirSections(gtx C, th *material.Theme, dirs *DirTree) D {
 				}),
 			)
 		})
+	}
+
+	col0H := columnPixelHeight(gtx, dirs.colIndices[0], dirs)
+	col1H := columnPixelHeight(gtx, dirs.colIndices[1], dirs)
+	totalMasonryH := max(col0H, col1H) + gtx.Dp(unit.Dp(outerPadDp))*2
+
+	// Skip outer scroll list when everything fits so inner cards get smooth, uncontested scrolling.
+	if totalMasonryH <= gtx.Constraints.Max.Y+gtx.Dp(unit.Dp(2)) {
+		return drawColumns(gtx)
+	}
+
+	dirs.canvasList.Axis = layout.Vertical
+	return slimMaterialList(th, &dirs.canvasList).Layout(gtx, 1, func(gtx C, _ int) D {
+		return drawColumns(gtx)
 	})
 }
 
@@ -253,13 +376,13 @@ func drawColumn(gtx C, th *material.Theme, indices []int, dirs *DirTree) D {
 			if secIdx < len(dirs.Dirs) {
 				entries = dirs.Dirs[secIdx]
 			}
-			secH := gtx.Dp(unit.Dp(masonrySectionHeight(len(entries))))
+			secH := sectionCardPixelHeight(gtx, len(entries))
 
 			return layout.Inset{Bottom: bottomGap}.Layout(gtx, func(gtx C) D {
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
 				gtx.Constraints.Min.Y = secH
 				gtx.Constraints.Max.Y = secH
-				return drawSectionCard(gtx, th, dirs.Paths[secIdx], entries, masonryCols, &dirs.innerLists[secIdx], dirs)
+				return drawSectionCard(gtx, th, secIdx, entries, masonryCols, dirs)
 			})
 		}))
 	}
@@ -267,23 +390,45 @@ func drawColumn(gtx C, th *material.Theme, indices []int, dirs *DirTree) D {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 }
 
-// drawSectionCard wraps a section in a rounded card (used in 2-column masonry mode).
-func drawSectionCard(
-	gtx C,
-	th *material.Theme,
-	path string,
-	entries []os.DirEntry,
-	maxCols int,
-	list *widget.List,
-	dirs *DirTree,
-) D {
+func columnPixelHeight(gtx C, indices []int, dirs *DirTree) int {
+	gap := gtx.Dp(unit.Dp(secGapDp))
+	total := 0
+	for pos, idx := range indices {
+		count := 0
+		if idx < len(dirs.Dirs) {
+			count = len(dirs.Dirs[idx])
+		}
+		if pos > 0 {
+			total += gap
+		}
+		total += sectionCardPixelHeight(gtx, count)
+	}
+	return total
+}
+
+func sectionCardPixelHeight(gtx C, itemCount int) int {
+	if itemCount == 0 {
+		return gtx.Dp(unit.Dp(emptyCardHDp))
+	}
+	totalRows := max(1, (itemCount+masonryCols-1)/masonryCols)
+	visibleRows := min(totalRows, masonryMaxRows)
+
+	rowH := gtx.Dp(unit.Dp(cellHDp))
+	headerH := gtx.Dp(unit.Dp(headerHDp))
+	cardPad := gtx.Dp(unit.Dp(cardPadDp))
+	border := gtx.Dp(unit.Dp(borderDp))
+
+	return headerH + visibleRows*rowH + cardPad*2 + border*2
+}
+
+func drawSectionCard(gtx C, th *material.Theme, secIdx int, entries []os.DirEntry, maxCols int, dirs *DirTree) D {
 	radius := gtx.Dp(unit.Dp(10))
-	cardBg := color.NRGBA{R: 25, G: 25, B: 25, A: 255}
-	borderColor := color.NRGBA{R: 25, G: 25, B: 25, A: 255}
+	cardBg := color.NRGBA{R: 35, G: 35, B: 35, A: 255}
+	borderColor := color.NRGBA{R: 180, G: 180, B: 180, A: 150}
 
 	return widget.Border{
 		Color:        borderColor,
-		CornerRadius: unit.Dp(6),
+		CornerRadius: unit.Dp(secCR),
 		Width:        unit.Dp(borderDp),
 	}.Layout(gtx, func(gtx C) D {
 		size := gtx.Constraints.Min
@@ -291,83 +436,172 @@ func drawSectionCard(
 		paint.FillShape(gtx.Ops, cardBg, rr.Op(gtx.Ops))
 
 		if len(entries) == 0 {
-			return drawEmptyHeader(gtx, th, path)
+			return drawEmptyHeader(gtx, th, secIdx, dirs)
 		}
 
 		return layout.UniformInset(unit.Dp(cardPadDp)).Layout(gtx, func(gtx C) D {
-			return drawSectionContent(gtx, th, path, entries, maxCols, list, dirs)
+			return drawSectionContent(gtx, th, secIdx, entries, maxCols, dirs)
 		})
 	})
 }
 
-// drawEmptyHeader renders the slim muted bar for empty folders.
-func drawEmptyHeader(gtx C, th *material.Theme, path string) D {
+func drawPathPill(gtx C, th *material.Theme, secIdx int, textColor color.NRGBA, dirs *DirTree) D {
+	in := &dirs.headerInputs[secIdx]
+	padX := gtx.Dp(unit.Dp(4))
+	padY := gtx.Dp(unit.Dp(2))
+	radius := gtx.Dp(unit.Dp(3))
+
+	// Measure the label within available width minus pill padding.
+	lblGtx := gtx
+	lblGtx.Constraints.Min = image.Point{}
+	lblGtx.Constraints.Max.X = max(0, gtx.Constraints.Max.X-padX*2)
+
+	macro := op.Record(gtx.Ops)
+	lbl := material.Body2(th, dirs.Paths[secIdx])
+	lbl.Color = textColor
+	lbl.MaxLines = 1
+	lblDims := lbl.Layout(lblGtx)
+	call := macro.Stop()
+
+	pillSize := image.Pt(lblDims.Size.X+padX*2, lblDims.Size.Y+padY*2)
+
+	leftClick, rightClick := in.update(gtx, pillSize)
+	if leftClick {
+		gtx.Execute(clipboard.WriteCmd{
+			Type: "application/text",
+			Data: io.NopCloser(strings.NewReader(dirs.Paths[secIdx])),
+		})
+		expiry := gtx.Now.Add(copiedFlashDuration)
+		dirs.copiedUntil[secIdx] = expiry
+		gtx.Execute(op.InvalidateCmd{})
+		gtx.Execute(op.InvalidateCmd{At: expiry})
+	} else if rightClick {
+		dirs.pendingOpen = &OpenAction{
+			Path:  dirs.Paths[secIdx],
+			IsDir: true,
+		}
+	}
+
+	// Draw hit area and hover pill tightly around the measured text.
+	rr := clip.UniformRRect(image.Rectangle{Max: pillSize}, radius)
+	area := rr.Push(gtx.Ops)
+	event.Op(gtx.Ops, &in.tag)
+	if in.hovered {
+		pointer.CursorPointer.Add(gtx.Ops)
+		bg := color.NRGBA{R: 55, G: 55, B: 55, A: 255}
+		if in.pressedBtn != 0 {
+			bg = color.NRGBA{R: 40, G: 44, B: 58, A: 255}
+		}
+		paint.Fill(gtx.Ops, bg)
+	}
+	area.Pop()
+
+	offset := op.Offset(image.Pt(padX, padY)).Push(gtx.Ops)
+	call.Add(gtx.Ops)
+	offset.Pop()
+
+	return D{Size: image.Pt(max(pillSize.X, gtx.Constraints.Min.X), pillSize.Y)}
+}
+
+// func drawEmptyHeader(gtx C, th *material.Theme, path string) D {
+// 	return layout.Inset{
+// 		Left:  unit.Dp(10),
+// 		Right: unit.Dp(10),
+// 		Top:   unit.Dp(10),
+// 	}.Layout(gtx, func(gtx C) D {
+// 		return layout.Flex{
+// 			Axis:      layout.Horizontal,
+// 			Alignment: layout.Middle,
+// 		}.Layout(gtx,
+// 			layout.Flexed(1, func(gtx C) D {
+// 				lbl := material.Body1(th, path)
+// 				lbl.Color = color.NRGBA{R: 120, G: 124, B: 135, A: 255}
+// 				lbl.MaxLines = 1
+// 				return lbl.Layout(gtx)
+// 			}),
+// 			layout.Rigid(func(gtx C) D {
+// 				lbl := material.Caption(th, "Empty")
+// 				lbl.Color = color.NRGBA{R: 130, G: 135, B: 150, A: 255}
+// 				return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, lbl.Layout)
+// 			}),
+// 		)
+// 	})
+// }
+
+func drawEmptyHeader(gtx C, th *material.Theme, secIdx int, dirs *DirTree) D {
 	return layout.Inset{
-		Left:  unit.Dp(10),
+		Left:  unit.Dp(6),
 		Right: unit.Dp(10),
-		Top:   unit.Dp(10),
+		Top:   unit.Dp(8),
 	}.Layout(gtx, func(gtx C) D {
+		gtx.Constraints.Min.Y = 0
 		return layout.Flex{
 			Axis:      layout.Horizontal,
 			Alignment: layout.Middle,
 		}.Layout(gtx,
 			layout.Flexed(1, func(gtx C) D {
-				lbl := material.Body1(th, path)
-				lbl.Color = color.NRGBA{R: 120, G: 124, B: 135, A: 255}
-				lbl.MaxLines = 1
-				return lbl.Layout(gtx)
+				return drawPathPill(gtx, th, secIdx, color.NRGBA{R: 120, G: 124, B: 135, A: 255}, dirs)
 			}),
 			layout.Rigid(func(gtx C) D {
-				lbl := material.Caption(th, "Empty")
-				lbl.Color = color.NRGBA{R: 130, G: 135, B: 150, A: 255}
+				statusText := "Empty"
+				statusColor := color.NRGBA{R: 130, G: 135, B: 150, A: 255}
+
+				if until := dirs.copiedUntil[secIdx]; gtx.Now.Before(until) {
+					statusText = "Copied"
+					statusColor = color.NRGBA{R: 110, G: 215, B: 145, A: 255}
+					gtx.Execute(op.InvalidateCmd{At: until})
+				}
+
+				lbl := material.Caption(th, statusText)
+				lbl.Color = statusColor
 				return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, lbl.Layout)
 			}),
 		)
 	})
 }
 
-// drawSectionContent renders the header (path + item count) and the scrollable tile grid.
-func drawSectionContent(
-	gtx C,
-	th *material.Theme,
-	path string,
-	entries []os.DirEntry,
-	maxCols int,
-	list *widget.List,
-	dirs *DirTree,
-) D {
+func drawSectionContent(gtx C, th *material.Theme, secIdx int, entries []os.DirEntry, maxCols int, dirs *DirTree) D {
 	if len(entries) == 0 {
-		return drawEmptyHeader(gtx, th, path)
+		return drawEmptyHeader(gtx, th, secIdx, dirs)
 	}
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		// 1. Header: path on the left, item count on the right.
+		// 1. Header: path on the left, item count (or temporary "Copied" badge) on the right.
 		layout.Rigid(func(gtx C) D {
-			return layout.Inset{Bottom: unit.Dp(4), Left: unit.Dp(4), Right: unit.Dp(4)}.Layout(gtx, func(gtx C) D {
+			headerH := gtx.Dp(unit.Dp(headerHDp))
+			gtx.Constraints.Min.Y = 0
+			gtx.Constraints.Max.Y = headerH
+			dims := layout.Inset{Bottom: unit.Dp(6), Left: unit.Dp(1), Right: unit.Dp(4)}.Layout(gtx, func(gtx C) D {
 				return layout.Flex{
 					Axis:      layout.Horizontal,
 					Alignment: layout.Middle,
 				}.Layout(gtx,
-					// Section Header
 					layout.Flexed(1, func(gtx C) D {
-						lbl := material.Body2(th, path)
-						lbl.Alignment = text.Middle
-						lbl.Color = color.NRGBA{R: 235, G: 238, B: 245, A: 255}
-						lbl.MaxLines = 1
-						return lbl.Layout(gtx)
+						return drawPathPill(gtx, th, secIdx, color.NRGBA{R: 200, G: 200, B: 200, A: 255}, dirs)
 					}),
 					layout.Rigid(func(gtx C) D {
-						lbl := material.Caption(th, formatItemCount(len(entries)))
-						lbl.Color = color.NRGBA{R: 130, G: 135, B: 150, A: 255}
+						statusText := formatItemCount(len(entries))
+						statusColor := color.NRGBA{R: 130, G: 135, B: 150, A: 255}
+
+						if until := dirs.copiedUntil[secIdx]; gtx.Now.Before(until) {
+							statusText = "Copied"
+							statusColor = color.NRGBA{R: 110, G: 215, B: 145, A: 255}
+							gtx.Execute(op.InvalidateCmd{At: until})
+						}
+
+						lbl := material.Caption(th, statusText)
+						lbl.Alignment = text.Middle
+						lbl.Color = statusColor
 						return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, lbl.Layout)
 					}),
 				)
 			})
+			return D{Size: image.Pt(dims.Size.X, headerH)}
 		}),
 
 		// 2. Scrollable tile grid.
 		layout.Flexed(1, func(gtx C) D {
-			return tiles(gtx, th, entries, maxCols, list, dirs)
+			return tiles(gtx, th, secIdx, entries, maxCols, dirs)
 		}),
 	)
 }
@@ -379,31 +613,98 @@ func formatItemCount(n int) string {
 	return fmt.Sprintf("%d items", n)
 }
 
-func tiles(gtx C, th *material.Theme, items []os.DirEntry, maxSectionCols int, list *widget.List, dirs *DirTree) D {
-	tileW := gtx.Dp(unit.Dp(tileWDp))
-	tileH := gtx.Dp(unit.Dp(tileHDp))
-	cellW := gtx.Dp(unit.Dp(cellWDp))
+func tiles(gtx C, th *material.Theme, secIdx int, items []os.DirEntry, maxSectionCols int, dirs *DirTree) D {
+	tileGap := gtx.Dp(unit.Dp(tileGapDp))
+	cellH := gtx.Dp(unit.Dp(cellHDp))
+	tileH := max(1, cellH-tileGap*2)
+	rowH := cellH
+	minCellW := gtx.Dp(unit.Dp(cellWDp))
 	radius := gtx.Dp(unit.Dp(8))
 
-	cols := min(maxSectionCols, max(1, gtx.Constraints.Max.X/cellW))
+	cols := min(maxSectionCols, max(1, gtx.Constraints.Max.X/minCellW))
 	totalRows := (len(items) + cols - 1) / cols
 
+	scrollbarLane := 0
+	if totalRows*rowH > gtx.Constraints.Max.Y {
+		scrollbarLane = gtx.Dp(unit.Dp(8))
+	}
+
+	usableW := max(1, gtx.Constraints.Max.X-scrollbarLane)
+	tileW := gtx.Dp(unit.Dp(tileWDp))
+	// Fill available card width cleanly, except tiny 1-2 item single-folder windows clamped to minWinWDp.
+	if len(dirs.Paths) > 1 || usableW < cols*minCellW || cols >= 3 {
+		tileW = max(1, usableW/cols-tileGap*2)
+	}
+
+	list := &dirs.innerLists[secIdx]
 	list.Axis = layout.Vertical
-	return list.Layout(gtx, totalRows, func(gtx C, row int) D {
+
+	return slimMaterialList(th, list).Layout(gtx, totalRows, func(gtx C, row int) D {
 		start := row * cols
 		end := min(start+cols, len(items))
 		rowItems := items[start:end]
 
 		rowCells := make([]layout.FlexChild, 0, len(rowItems))
-		for _, item := range rowItems {
+		for offset, item := range rowItems {
 			entry := item
+			itemIdx := start + offset
+			in := &dirs.tileInputs[secIdx][itemIdx]
+
 			rowCells = append(rowCells, layout.Rigid(func(gtx C) D {
 				return layout.UniformInset(unit.Dp(tileGapDp)).Layout(gtx, func(gtx C) D {
 					tileSize := image.Pt(tileW, tileH)
 					gtx.Constraints = layout.Exact(tileSize)
 
+					// Process pointer events from the previous frame.
+					leftClick, rightClick := in.update(gtx, tileSize)
+					if leftClick {
+						fullPath := filepath.Join(dirs.Paths[secIdx], entry.Name())
+						gtx.Execute(clipboard.WriteCmd{
+							Type: "application/text",
+							Data: io.NopCloser(strings.NewReader(fullPath)),
+						})
+						expiry := gtx.Now.Add(copiedFlashDuration)
+						dirs.copiedUntil[secIdx] = expiry
+						// Redraw immediately so the already-drawn header shows "Copied",
+						// and schedule one redraw at expiry to revert back to item count.
+						gtx.Execute(op.InvalidateCmd{})
+						gtx.Execute(op.InvalidateCmd{At: expiry})
+					} else if rightClick {
+						fullPath := filepath.Join(dirs.Paths[secIdx], entry.Name())
+						dirs.pendingOpen = &OpenAction{
+							Path:  fullPath,
+							IsDir: entry.IsDir(),
+						}
+					}
+
+					// Choose tile fill based on hover / press state.
+					bg := color.NRGBA{R: 25, G: 25, B: 25, A: 255}
+					if in.hovered {
+						if in.pressedBtn != 0 {
+							bg = color.NRGBA{R: 75, G: 75, B: 75, A: 255}
+						} else {
+							bg = color.NRGBA{R: 65, G: 65, B: 65, A: 250}
+						}
+					}
+
+					// Register clipped hit-test area, cursor, and background fill.
 					rr := clip.UniformRRect(image.Rectangle{Max: tileSize}, radius)
-					paint.FillShape(gtx.Ops, color.NRGBA{R: 20, G: 20, B: 20, A: 255}, rr.Op(gtx.Ops))
+					area := rr.Push(gtx.Ops)
+					event.Op(gtx.Ops, &in.tag)
+					if in.hovered {
+						pointer.CursorPointer.Add(gtx.Ops)
+					}
+					paint.Fill(gtx.Ops, bg)
+					area.Pop()
+
+					// Subtle hover outline without shifting inner layout.
+					if in.hovered {
+						stroke := clip.Stroke{
+							Path:  rr.Path(gtx.Ops),
+							Width: float32(gtx.Dp(unit.Dp(1))),
+						}.Op()
+						paint.FillShape(gtx.Ops, color.NRGBA{R: 55, G: 55, B: 55, A: 255}, stroke)
+					}
 
 					icon := dirs.fileIcon
 					if entry.IsDir() {
@@ -444,4 +745,17 @@ func tiles(gtx C, th *material.Theme, items []os.DirEntry, maxSectionCols int, l
 
 		return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, rowCells...)
 	})
+}
+
+func slimMaterialList(th *material.Theme, list *widget.List) material.ListStyle {
+	ml := material.List(th, list)
+	ml.AnchorStrategy = material.Overlay
+	ml.ScrollbarStyle.Indicator.MinorWidth = unit.Dp(4)
+	ml.ScrollbarStyle.Indicator.CornerRadius = unit.Dp(2)
+	ml.ScrollbarStyle.Indicator.Color = color.NRGBA{R: 135, G: 143, B: 165, A: 145}
+	ml.ScrollbarStyle.Indicator.HoverColor = color.NRGBA{R: 175, G: 185, B: 210, A: 215}
+	ml.ScrollbarStyle.Track.MajorPadding = unit.Dp(2)
+	ml.ScrollbarStyle.Track.MinorPadding = unit.Dp(1)
+	ml.ScrollbarStyle.Track.Color = color.NRGBA{} // transparent track
+	return ml
 }
