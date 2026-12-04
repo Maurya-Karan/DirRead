@@ -36,19 +36,15 @@ func ListenKey(pf *config.Platform) error {
 		<-hk.Keydown()
 		fmt.Println(kdown)
 
-		if err != nil {
-			fmt.Println(err)
-		}
 		if isOpen.CompareAndSwap(false, true) {
 			fmt.Println("Went inside isOpen if.")
 			go func() {
 				defer isOpen.Store(false)
 				w := new(app.Window)
-				w.Option(app.Decorated(true))
+				w.Option(app.Decorated(false))
 				w.Option(app.Title("folder path"))
-				w.Option(app.Size(unit.Dp(700), unit.Dp(300)))
-				w.Option(app.MaxSize(unit.Dp(900), unit.Dp(400)))
-				w.Option(app.MinSize(unit.Dp(300), unit.Dp(150)))
+				w.Option(app.MaxSize(unit.Dp(1200), unit.Dp(900)))
+				w.Option(app.MinSize(unit.Dp(300), unit.Dp(100)))
 				if err := handlers.Overlay(w, th); err != nil {
 					log.Fatal(err)
 				}

@@ -21,7 +21,6 @@ func Overlay(w *app.Window, th *material.Theme) error {
 	//ops are the operations from the UI
 	var ops op.Ops
 	var dirs *view.DirTree
-	dirs.Init()
 	w.Perform(system.ActionCenter)
 	paths, err := SelectedFolders()
 	if err != nil {
@@ -29,6 +28,8 @@ func Overlay(w *app.Window, th *material.Theme) error {
 		return err
 	}
 	dirs = scanner.Scan(paths)
+	ww, wh := dirs.PreferredSize()
+	w.Option(app.Size(ww, wh))
 	//Listening for events
 	for {
 		switch e := w.Event().(type) {
