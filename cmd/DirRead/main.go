@@ -16,6 +16,7 @@ func main() {
 	go func() {
 		if err := hotkey.ListenKey(pf); err != nil {
 			beeep.AppName = "DirRead"
+
 			beeep.Alert("Hotkey Registration Failed", err.Error(), "")
 			log.Fatalf("hotkey listener failed: %v", err)
 		}

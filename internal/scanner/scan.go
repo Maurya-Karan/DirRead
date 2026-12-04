@@ -1,22 +1,22 @@
 package scanner
 
 import (
-	"fmt"
+	"dirread/internal/view"
 	"os"
 )
 
-func Scan() ([]os.DirEntry, error) {
-	wd, err := os.Getwd()
-	if err != nil {
-		return nil, err
+func Scan(paths []string) *view.DirTree {
+	var sfolder [][]os.DirEntry
+	for _, dir := range paths {
+		dirs, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		sfolder = append(sfolder, dirs)
 	}
-	fmt.Println(wd)
-	dirs, err := os.ReadDir(wd)
-	if err != nil {
-		return nil, err
+	//	dirs, err := os.ReadDir(wd)
+	return &view.DirTree{
+		Paths: paths,
+		Dirs:  sfolder,
 	}
-	for _, entry := range dirs {
-		fmt.Println(entry.Name(), "is Dir? : ", entry.IsDir())
-	}
-	return dirs, nil
 }

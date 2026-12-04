@@ -35,12 +35,16 @@ func ListenKey(pf *config.Platform) error {
 		kdown += 1
 		<-hk.Keydown()
 		fmt.Println(kdown)
+
+		if err != nil {
+			fmt.Println(err)
+		}
 		if isOpen.CompareAndSwap(false, true) {
 			fmt.Println("Went inside isOpen if.")
 			go func() {
 				defer isOpen.Store(false)
 				w := new(app.Window)
-				w.Option(app.Decorated(false))
+				w.Option(app.Decorated(true))
 				w.Option(app.Title("folder path"))
 				w.Option(app.Size(unit.Dp(700), unit.Dp(300)))
 				w.Option(app.MaxSize(unit.Dp(900), unit.Dp(400)))
