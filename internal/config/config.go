@@ -50,7 +50,6 @@ func MustLoad() *Platform {
 		case "windows":
 			pltfrm = "windows"
 			hkey = "ctrl+shift+space"
-			fmt.Println("platform in mustload function: ", pltfrm)
 		case "linux":
 			pltfrm = "linux"
 			hkey = "ctrl+shift+space"
@@ -86,13 +85,8 @@ func MustLoad() *Platform {
 	}
 
 	log.Println("Using config at:", cfgPath)
-	fmt.Println(pt)
 	return &Platform{
 		Os:     pt.Os,
 		Hotkey: pt.Hotkey,
 	}
-}
-
-func keyMapper() {
-
 }

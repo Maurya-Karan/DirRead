@@ -3,7 +3,7 @@ package hotkey
 import (
 	"dirread/internal/config"
 	"dirread/internal/handlers"
-	"fmt"
+	"dirread/internal/handlers/builds"
 	"log"
 	"sync/atomic"
 
@@ -15,16 +15,15 @@ import (
 )
 
 func ListenKey(pf *config.Platform) error {
-	var kdown int
-	var kup int
-	mods, key := handlers.GetKeys(pf.Hotkey)
+
+	mods, key := builds.GetKeys(pf.Hotkey)
 	hk := hotkey.New(mods, key)
 	err := hk.Register()
 	defer hk.Unregister()
 	if err != nil {
 		return err
 	}
-	log.Printf("Hotkey: %v is registered\n", hk)
+	log.Printf("Hotkey: %v (%s) is registered\n", hk, pf.Hotkey)
 
 	var isOpen atomic.Bool
 
@@ -32,28 +31,21 @@ func ListenKey(pf *config.Platform) error {
 	th.Face = font.Typeface("Segoe UI")
 
 	for {
-		kdown += 1
 		<-hk.Keydown()
-		fmt.Println(kdown)
-
 		if isOpen.CompareAndSwap(false, true) {
-			fmt.Println("Went inside isOpen if.")
 			go func() {
 				defer isOpen.Store(false)
 				w := new(app.Window)
 				w.Option(app.Decorated(false))
-				w.Option(app.Title("folder path"))
-				w.Option(app.MaxSize(unit.Dp(1600), unit.Dp(800)))
+				w.Option(app.Title("DirRead"))
+				w.Option(app.MaxSize(unit.Dp(1600), unit.Dp(720)))
 				w.Option(app.MinSize(unit.Dp(300), unit.Dp(100)))
 				if err := handlers.Overlay(w, th); err != nil {
 					log.Fatal(err)
 				}
-
 			}()
 		}
-		kup += 1
 		<-hk.Keyup()
-		fmt.Println(kup)
 	}
 
 }

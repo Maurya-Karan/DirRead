@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"dirread/internal/handlers/builds"
 	"dirread/internal/scanner"
 	"dirread/internal/view"
 	_ "embed"
@@ -23,7 +24,7 @@ func Overlay(w *app.Window, th *material.Theme) error {
 	var ops op.Ops
 	var dirs *view.DirTree
 	w.Perform(system.ActionCenter)
-	paths, err := SelectedFolders()
+	paths, err := builds.SelectedFolders()
 	if err != nil {
 		beeep.Alert("Error Connecting with OS", err.Error(), "")
 		return err
@@ -34,7 +35,7 @@ func Overlay(w *app.Window, th *material.Theme) error {
 
 	dirs.OnOpen = func(path string, isDir bool) {
 		go func() {
-			_ = Open(path, isDir)
+			_ = builds.Open(path, isDir)
 		}()
 		w.Perform(system.ActionClose)
 	}
