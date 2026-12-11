@@ -42,7 +42,7 @@ func CliComm() error {
 		w.Option(app.Decorated(false))
 		w.Option(app.Title("DirRead"))
 		w.Option(app.MaxSize(unit.Dp(1600), unit.Dp(720)))
-		w.Option(app.MinSize(unit.Dp(300), unit.Dp(100)))
+		w.Option(app.MinSize(unit.Dp(450), unit.Dp(300)))
 		if err := handlers.Overlay(w, th, paths); err != nil {
 			log.Fatal(err)
 		}

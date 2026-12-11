@@ -52,7 +52,8 @@ func Overlay(w *app.Window, th *material.Theme, paths []string) error {
 	}
 
 	dirs.OnBack = func(path string) {
-		parent := filepath.Dir(path)
+		cleanPath := filepath.Clean(path)
+		parent := filepath.Dir(cleanPath)
 		if parent == path {
 			return // Already at filesystem root (e.g., C:\ or /)
 		}

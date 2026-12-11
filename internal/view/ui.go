@@ -16,6 +16,7 @@ import (
 
 	"gioui.org/io/clipboard"
 	"gioui.org/io/event"
+	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -107,6 +108,8 @@ func (t *tileInput) update(gtx C, size image.Point) (leftClick, rightClick, midd
 				t.pressedBtn = pointer.ButtonSecondary
 			case e.Buttons.Contain(pointer.ButtonTertiary):
 				t.pressedBtn = pointer.ButtonTertiary
+			case e.Buttons.Contain(pointer.ButtonQuaternary):
+				t.pressedBtn = pointer.ButtonQuaternary
 			}
 		case pointer.Release:
 			inside := e.Position.X >= 0 && e.Position.Y >= 0 &&
@@ -117,7 +120,7 @@ func (t *tileInput) update(gtx C, size image.Point) (leftClick, rightClick, midd
 					leftClick = true
 				case pointer.ButtonSecondary:
 					rightClick = true
-				case pointer.ButtonTertiary:
+				case pointer.ButtonTertiary, pointer.ButtonQuaternary:
 					middleClick = true
 				}
 			}
@@ -148,6 +151,8 @@ type DirTree struct {
 	copiedUntil  []time.Time
 	pendingOpen  *TileAction
 	pendingBack  *BackAction
+
+	activeSec int
 	// Cached 2-column masonry assignment.
 	colIndices      [2][]int
 	masonryColsUsed int
@@ -173,6 +178,9 @@ func (dirs *DirTree) syncState() {
 	}
 	if len(dirs.tileInputs) < n {
 		dirs.tileInputs = append(dirs.tileInputs, make([][]tileInput, n-len(dirs.tileInputs))...)
+	}
+	if dirs.activeSec >= n {
+		dirs.activeSec = max(0, n-1)
 	}
 
 	for i := 0; i < n; i++ {
@@ -312,6 +320,7 @@ func (dirs *DirTree) Draw(gtx C, th *material.Theme) D {
 	}
 
 	dirs.syncState()
+	dirs.handleBackShortcuts(gtx)
 	dims := dirSections(gtx, th, dirs)
 
 	// Dispatch right-click action safely after layout finishes.
@@ -324,7 +333,8 @@ func (dirs *DirTree) Draw(gtx C, th *material.Theme) D {
 	}
 
 	if dirs.pendingBack != nil {
-		action := dirs.pendingBack
+		log.Println("Registered Back Button:")
+		action := *dirs.pendingBack
 		dirs.pendingBack = nil
 		if dirs.OnBack != nil {
 			dirs.OnBack(action.Path)
@@ -337,7 +347,7 @@ func (dirs *DirTree) Draw(gtx C, th *material.Theme) D {
 func dirSections(gtx C, th *material.Theme, dirs *DirTree) D {
 	n := len(dirs.Paths)
 	if n == 0 {
-		lbl := material.Body1(th, "No folders selected")
+		lbl := material.Body1(th, "No folders selected\nUse . for current directory")
 		lbl.Color = color.NRGBA{R: 150, G: 155, B: 170, A: 255}
 		return layout.Center.Layout(gtx, lbl.Layout)
 	}
@@ -358,7 +368,7 @@ func dirSections(gtx C, th *material.Theme, dirs *DirTree) D {
 		cols = min(cols, max(1, availW/minCellW))
 
 		return layout.UniformInset(unit.Dp(outerPadDp)).Layout(gtx, func(gtx C) D {
-			return drawSectionContent(gtx, th, 0, entries, cols, 0, dirs)
+			return drawSectionCard(gtx, th, 0, entries, cols, dirs, true)
 		})
 	}
 
@@ -421,7 +431,7 @@ func drawColumn(gtx C, th *material.Theme, indices []int, actualCols int, dirs *
 			return layout.Inset{Bottom: bottomGap}.Layout(gtx, func(gtx C) D {
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
 				gtx.Constraints.Min.Y = 0
-				return drawSectionCard(gtx, th, secIdx, entries, actualCols, dirs)
+				return drawSectionCard(gtx, th, secIdx, entries, actualCols, dirs, false)
 			})
 		}))
 	}
@@ -429,59 +439,59 @@ func drawColumn(gtx C, th *material.Theme, indices []int, actualCols int, dirs *
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 }
 
-func drawSectionCard(gtx C, th *material.Theme, secIdx int, entries []os.DirEntry, cols int, dirs *DirTree) D {
-	radius := gtx.Dp(unit.Dp(10))
-	cardBg := color.NRGBA{R: 35, G: 35, B: 35, A: 255}
-	borderColor := color.NRGBA{R: 180, G: 180, B: 180, A: 150}
+// func drawSectionCard(gtx C, th *material.Theme, secIdx int, entries []os.DirEntry, cols int, dirs *DirTree) D {
+// 	radius := gtx.Dp(unit.Dp(10))
+// 	cardBg := color.NRGBA{R: 35, G: 35, B: 35, A: 255}
+// 	borderColor := color.NRGBA{R: 180, G: 180, B: 180, A: 150}
 
-	card := func(gtx C) D {
-		return layout.Stack{}.Layout(gtx,
-			layout.Expanded(func(gtx C) D {
-				rr := clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Min}, radius)
-				paint.FillShape(gtx.Ops, cardBg, rr.Op(gtx.Ops))
-				return D{Size: gtx.Constraints.Min}
-			}),
-			layout.Stacked(func(gtx C) D {
-				// Stack resets Min to (0,0); restore Min.X so cards always span full column width.
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				gtx.Constraints.Min.Y = 0
+// 	card := func(gtx C) D {
+// 		return layout.Stack{}.Layout(gtx,
+// 			layout.Expanded(func(gtx C) D {
+// 				rr := clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Min}, radius)
+// 				paint.FillShape(gtx.Ops, cardBg, rr.Op(gtx.Ops))
+// 				return D{Size: gtx.Constraints.Min}
+// 			}),
+// 			layout.Stacked(func(gtx C) D {
+// 				// Stack resets Min to (0,0); restore Min.X so cards always span full column width.
+// 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+// 				gtx.Constraints.Min.Y = 0
 
-				if len(entries) == 0 {
-					return drawEmptyHeader(gtx, th, secIdx, dirs)
-				}
-				return layout.UniformInset(unit.Dp(cardPadDp)).Layout(gtx, func(gtx C) D {
-					return drawSectionContent(gtx, th, secIdx, entries, cols, masonryMaxRows, dirs)
-				})
-			}),
+// 				if len(entries) == 0 {
+// 					return drawEmptyHeader(gtx, th, secIdx, dirs)
+// 				}
+// 				return layout.UniformInset(unit.Dp(cardPadDp)).Layout(gtx, func(gtx C) D {
+// 					return drawSectionContent(gtx, th, secIdx, entries, cols, masonryMaxRows, dirs)
+// 				})
+// 			}),
 
-			// 3. Pass-through middle-click layer (top)
-			layout.Expanded(func(gtx C) D {
-				cardIn := &dirs.cardInputs[secIdx]
-				_, _, middleClick := cardIn.update(gtx, gtx.Constraints.Min)
-				if middleClick {
-					dirs.pendingBack = &BackAction{
-						Path: dirs.Paths[secIdx],
-					}
-				}
+// 			// 3. Pass-through middle-click layer (top)
+// 			layout.Expanded(func(gtx C) D {
+// 				cardIn := &dirs.cardInputs[secIdx]
+// 				_, _, middleClick := cardIn.update(gtx, gtx.Constraints.Min)
+// 				if middleClick {
+// 					log.Println("Middle Click registered in UI.")
+// 					dirs.pendingBack = &BackAction{
+// 						Path: dirs.Paths[secIdx],
+// 					}
+// 				}
+// 				defer clip.Rect{Max: gtx.Constraints.Min}.Push(gtx.Ops).Pop()
+// 				defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+// 				event.Op(gtx.Ops, &cardIn.tag)
 
-				defer clip.Rect{Max: gtx.Constraints.Min}.Push(gtx.Ops).Pop()
-				defer pointer.PassOp{}.Push(gtx.Ops).Pop()
-				event.Op(gtx.Ops, &cardIn.tag)
+// 				return D{Size: gtx.Constraints.Min}
+// 			}),
+// 		)
+// 	}
 
-				return D{Size: gtx.Constraints.Min}
-			}),
-		)
-	}
-
-	if borderDp > 0 {
-		return widget.Border{
-			Color:        borderColor,
-			CornerRadius: unit.Dp(secCR),
-			Width:        unit.Dp(borderDp),
-		}.Layout(gtx, card)
-	}
-	return card(gtx)
-}
+// 	if borderDp > 0 {
+// 		return widget.Border{
+// 			Color:        borderColor,
+// 			CornerRadius: unit.Dp(secCR),
+// 			Width:        unit.Dp(borderDp),
+// 		}.Layout(gtx, card)
+// 	}
+// 	return card(gtx)
+// }
 
 func measureHeaderMetrics(gtx C, th *material.Theme) (pillH, fullHeaderH int) {
 	lblGtx := gtx
@@ -582,34 +592,120 @@ func drawPathPill(gtx C, th *material.Theme, secIdx int, textColor color.NRGBA, 
 	return D{Size: image.Pt(max(pillSize.X, gtx.Constraints.Min.X), pillSize.Y)}
 }
 
-func drawEmptyHeader(gtx C, th *material.Theme, secIdx int, dirs *DirTree) D {
-	return layout.Inset{
+func drawSectionCard(gtx C, th *material.Theme, secIdx int, entries []os.DirEntry, cols int, dirs *DirTree, chromeless bool) D {
+	radius := gtx.Dp(unit.Dp(10))
+	cardBg := color.NRGBA{R: 35, G: 35, B: 35, A: 255}
+	borderColor := color.NRGBA{R: 180, G: 180, B: 180, A: 150}
+
+	card := func(gtx C) D {
+		return layout.Stack{}.Layout(gtx,
+			// 1. Background layer (multi-section cards only)
+			layout.Expanded(func(gtx C) D {
+				if !chromeless {
+					rr := clip.UniformRRect(image.Rectangle{Max: gtx.Constraints.Min}, radius)
+					paint.FillShape(gtx.Ops, cardBg, rr.Op(gtx.Ops))
+				}
+				return D{Size: gtx.Constraints.Min}
+			}),
+
+			// 2. Content layer
+			// 2. Content layer
+			layout.Stacked(func(gtx C) D {
+				// Stack resets Min to (0,0); restore Min.X so cards always span full column width.
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+				if chromeless {
+					gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
+				} else {
+					gtx.Constraints.Min.Y = 0
+				}
+
+				if len(entries) == 0 {
+					return drawEmptyHeader(gtx, th, secIdx, dirs, chromeless)
+				}
+				if chromeless {
+					return drawSectionContent(gtx, th, secIdx, entries, cols, 0, dirs)
+				}
+				return layout.UniformInset(unit.Dp(cardPadDp)).Layout(gtx, func(gtx C) D {
+					return drawSectionContent(gtx, th, secIdx, entries, cols, masonryMaxRows, dirs)
+				})
+			}),
+
+			// 3. Pass-through back-click layer (middle-click & Mouse Back button)
+			layout.Expanded(func(gtx C) D {
+				cardIn := &dirs.cardInputs[secIdx]
+				_, _, backClick := cardIn.update(gtx, gtx.Constraints.Min)
+				if cardIn.hovered {
+					dirs.activeSec = secIdx
+				}
+				if backClick {
+					dirs.pendingBack = &BackAction{
+						Path: dirs.Paths[secIdx],
+					}
+				}
+
+				defer clip.Rect{Max: gtx.Constraints.Min}.Push(gtx.Ops).Pop()
+				defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+				event.Op(gtx.Ops, &cardIn.tag)
+
+				return D{Size: gtx.Constraints.Min}
+			}),
+		)
+	}
+
+	if !chromeless && borderDp > 0 {
+		return widget.Border{
+			Color:        borderColor,
+			CornerRadius: unit.Dp(secCR),
+			Width:        unit.Dp(borderDp),
+		}.Layout(gtx, card)
+	}
+	return card(gtx)
+}
+
+func drawEmptyHeader(gtx C, th *material.Theme, secIdx int, dirs *DirTree, chromeless bool) D {
+	insets := layout.Inset{
 		Left:   unit.Dp(cardPadDp),
 		Right:  unit.Dp(cardPadDp + 4),
 		Top:    unit.Dp(cardPadDp),
 		Bottom: unit.Dp(cardPadDp),
-	}.Layout(gtx, func(gtx C) D {
+	}
+	if chromeless {
+		insets = layout.Inset{Right: unit.Dp(4)}
+	}
+
+	return insets.Layout(gtx, func(gtx C) D {
 		gtx.Constraints.Min.Y = 0
 		return layout.Flex{
-			Axis:      layout.Horizontal,
-			Alignment: layout.Middle,
+			Axis: layout.Vertical,
 		}.Layout(gtx,
-			layout.Flexed(1, func(gtx C) D {
-				return drawPathPill(gtx, th, secIdx, color.NRGBA{R: 120, G: 124, B: 135, A: 255}, dirs)
+			layout.Rigid(func(gtx C) D {
+				return layout.Flex{
+					Axis:      layout.Horizontal,
+					Alignment: layout.Middle,
+				}.Layout(gtx,
+					layout.Flexed(1, func(gtx C) D {
+						return drawPathPill(gtx, th, secIdx, color.NRGBA{R: 120, G: 124, B: 135, A: 255}, dirs)
+					}),
+					layout.Rigid(func(gtx C) D {
+						statusText := "Empty"
+						statusColor := color.NRGBA{R: 130, G: 135, B: 150, A: 255}
+
+						if until := dirs.copiedUntil[secIdx]; gtx.Now.Before(until) {
+							statusText = "Copied"
+							statusColor = color.NRGBA{R: 110, G: 215, B: 145, A: 255}
+							gtx.Execute(op.InvalidateCmd{At: until})
+						}
+
+						lbl := material.Caption(th, statusText)
+						lbl.Color = statusColor
+						return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, lbl.Layout)
+					}),
+				)
 			}),
 			layout.Rigid(func(gtx C) D {
-				statusText := "Empty"
-				statusColor := color.NRGBA{R: 130, G: 135, B: 150, A: 255}
-
-				if until := dirs.copiedUntil[secIdx]; gtx.Now.Before(until) {
-					statusText = "Copied"
-					statusColor = color.NRGBA{R: 110, G: 215, B: 145, A: 255}
-					gtx.Execute(op.InvalidateCmd{At: until})
-				}
-
-				lbl := material.Caption(th, statusText)
-				lbl.Color = statusColor
-				return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, lbl.Layout)
+				hint := material.Caption(th, "Middle-click, Mouse Back, or Backspace to go back")
+				hint.Color = color.NRGBA{R: 130, G: 135, B: 150, A: 255}
+				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, hint.Layout)
 			}),
 		)
 	})
@@ -617,7 +713,7 @@ func drawEmptyHeader(gtx C, th *material.Theme, secIdx int, dirs *DirTree) D {
 
 func drawSectionContent(gtx C, th *material.Theme, secIdx int, entries []os.DirEntry, cols, maxVisibleRows int, dirs *DirTree) D {
 	if len(entries) == 0 {
-		return drawEmptyHeader(gtx, th, secIdx, dirs)
+		return drawEmptyHeader(gtx, th, secIdx, dirs, true)
 	}
 
 	// 1. Header: path on the left, item count (or temporary "Copied" badge) on the right.
@@ -828,4 +924,42 @@ func slimMaterialList(th *material.Theme, list *widget.List) material.ListStyle 
 	ml.ScrollbarStyle.Track.MinorPadding = unit.Dp(1)
 	ml.ScrollbarStyle.Track.Color = color.NRGBA{} // transparent track
 	return ml
+}
+
+func (dirs *DirTree) handleBackShortcuts(gtx C) {
+	if len(dirs.Paths) == 0 || dirs.pendingBack != nil {
+		return
+	}
+
+	for {
+		ev, ok := gtx.Event(
+			key.Filter{Name: key.NameDeleteBackward},
+			key.Filter{Name: key.NameLeftArrow, Required: key.ModAlt},
+		)
+		if !ok {
+			break
+		}
+		e, ok := ev.(key.Event)
+		if !ok || e.State != key.Press {
+			continue
+		}
+
+		targetSec := 0
+		if len(dirs.Paths) > 1 {
+			targetSec = dirs.activeSec
+			for i := range dirs.cardInputs {
+				if dirs.cardInputs[i].hovered {
+					targetSec = i
+					break
+				}
+			}
+		}
+
+		if targetSec >= 0 && targetSec < len(dirs.Paths) {
+			dirs.pendingBack = &BackAction{
+				Path: dirs.Paths[targetSec],
+			}
+			break
+		}
+	}
 }
