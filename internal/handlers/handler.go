@@ -3,7 +3,6 @@ package handlers
 import (
 	"dirread/internal/scanner"
 	"dirread/internal/view"
-	_ "embed"
 	"image/color"
 	"log"
 	"os"

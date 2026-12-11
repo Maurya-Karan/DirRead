@@ -23,5 +23,5 @@ right click: go inside folder
 
 However the boundaries of layout is set when it is launched, so it doesn't change with increased content.
 
-
+cleaned directory,
 

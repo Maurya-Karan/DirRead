@@ -1,0 +1,9 @@
+*.exe
+
+/internal/config
+/internal/hotkey
+/internal/config
+
+/internal/cli/ipc.go
+
+
