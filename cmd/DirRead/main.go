@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"log"
 	"os"
 
@@ -11,15 +10,10 @@ import (
 )
 
 func main() {
-	//pf := config.MustLoad()
-	// wg := &sync.WaitGroup{}
-
-	// wg.Add(2)
 
 	if err := cli.CliComm(); err != nil {
-		log.Fatalf("hotkey listener failed: %v", err)
+		log.Fatalf("Error: %v", err)
 	} else {
-		fmt.Println("Closing application")
 		os.Exit(0)
 	}
 

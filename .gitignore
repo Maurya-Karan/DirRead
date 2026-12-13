@@ -1,5 +1,6 @@
 *.exe
-
+.gitignore
+*.syso
 /internal/config
 /internal/hotkey
 /internal/config
@@ -7,3 +8,6 @@
 /internal/cli/ipc.go
 
 
+/internal/view/lockup
+
+/scripts

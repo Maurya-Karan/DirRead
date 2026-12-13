@@ -3,106 +3,152 @@ package handlers
 import (
 	"dirread/internal/scanner"
 	"dirread/internal/view"
-	"image/color"
 	"log"
-	"os"
+	"os/exec"
 	"path/filepath"
-	"slices"
+	"runtime"
 
 	"gioui.org/app"
-	"gioui.org/io/key"
 	"gioui.org/io/system"
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
-
 	"gioui.org/widget/material"
 )
 
+const maxHistoryDepth = 32
+
 func Overlay(w *app.Window, th *material.Theme, paths []string) error {
-	//ops are the operations from the UI
 	var ops op.Ops
-	var dirs *view.DirTree
+
 	w.Perform(system.ActionCenter)
-	dirs = scanner.Scan(paths)
+	dirs := scanner.Scan(paths)
+
+	// Normalize to clean absolute paths so relative CLI args (e.g. ".") can step back.
+	for i, p := range dirs.Paths {
+		if abs, err := filepath.Abs(p); err == nil {
+			dirs.Paths[i] = filepath.Clean(abs)
+		} else {
+			dirs.Paths[i] = filepath.Clean(p)
+		}
+	}
+
 	ww, wh := dirs.PreferredSize()
 	w.Option(app.Size(ww, wh))
 
-	dirs.OnOpen = func(path string, isDir bool) {
-		if isDir {
+	forwardStack := make([][]string, len(dirs.Paths))
 
-			s := filepath.Dir(path)
-			i := slices.Index(dirs.Paths, s)
-			if i == -1 {
-				log.Println("Directory not found:", s)
-				return
-			}
-
-			dirItems, err := os.ReadDir(path)
-			if err != nil {
-				log.Println("Error opening folder:", err)
-				return
-			}
-
-			dirs.Paths[i] = path
-			dirs.Dirs[i] = dirItems
-		}
-		w.Invalidate()
-	}
-
-	dirs.OnBack = func(path string) {
-		cleanPath := filepath.Clean(path)
-		parent := filepath.Dir(cleanPath)
-		if parent == path {
-			return // Already at filesystem root (e.g., C:\ or /)
-		}
-
-		i := slices.Index(dirs.Paths, path)
-		if i == -1 {
-			log.Println("Directory not found:", path)
+	// Left-click folder / Enter -> traverse in-overlay.
+	dirs.OnTraverse = func(secIdx int, path string) {
+		if secIdx < 0 || secIdx >= len(dirs.Paths) {
 			return
 		}
-
-		dirItems, err := os.ReadDir(parent)
+		cleanTarget := filepath.Clean(path)
+		dirItems, err := scanner.ReadDir(cleanTarget)
 		if err != nil {
 			log.Println("Error opening folder:", err)
 			return
 		}
 
-		dirs.Paths[i] = parent
-		dirs.Dirs[i] = dirItems
+		dirs.Paths[secIdx] = cleanTarget
+		dirs.Dirs[secIdx] = dirItems
+		forwardStack[secIdx] = forwardStack[secIdx][:0]
+		dirs.ResetSectionSelection(secIdx, "")
 		w.Invalidate()
-
 	}
 
-	//Listening for events
+	dirs.OnBack = func(secIdx int, path string) {
+		if secIdx < 0 || secIdx >= len(dirs.Paths) {
+			return
+		}
+		cleanPath := filepath.Clean(path)
+		parent := filepath.Dir(cleanPath)
+		if parent == cleanPath {
+			return
+		}
+
+		dirItems, err := scanner.ReadDir(parent)
+		if err != nil {
+			log.Println("Error opening folder:", err)
+			return
+		}
+
+		forwardStack[secIdx] = pushHistory(forwardStack[secIdx], cleanPath)
+		dirs.Paths[secIdx] = parent
+		dirs.Dirs[secIdx] = dirItems
+		dirs.ResetSectionSelection(secIdx, filepath.Base(cleanPath))
+		w.Invalidate()
+	}
+
+	dirs.OnForward = func(secIdx int, path string) {
+		if secIdx < 0 || secIdx >= len(dirs.Paths) || len(forwardStack[secIdx]) == 0 {
+			return
+		}
+		nextPath := forwardStack[secIdx][len(forwardStack[secIdx])-1]
+		dirItems, err := scanner.ReadDir(nextPath)
+		if err != nil {
+			log.Println("Error opening folder:", err)
+			return
+		}
+
+		forwardStack[secIdx] = forwardStack[secIdx][:len(forwardStack[secIdx])-1]
+		dirs.Paths[secIdx] = nextPath
+		dirs.Dirs[secIdx] = dirItems
+		dirs.ResetSectionSelection(secIdx, "")
+		w.Invalidate()
+	}
+
+	// Right-click / Shift+Enter -> open externally in OS default app or file manager.
+	dirs.OnOpen = func(path string, isDir bool) {
+		if err := openExternal(filepath.Clean(path)); err != nil {
+			log.Println("Error launching path:", err)
+		}
+	}
+
+	// Esc (when no Type-Ahead query is active) -> close overlay.
+	dirs.OnClose = func() {
+		w.Perform(system.ActionClose)
+	}
+
+	hadFocus := false
+
 	for {
 		switch e := w.Event().(type) {
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
-			paint.FillShape(gtx.Ops, color.NRGBA{R: 23, G: 23, B: 23, A: 255}, clip.Rect{Max: gtx.Constraints.Max}.Op())
-			for {
-				ev, ok := gtx.Event(key.Filter{
-					Name:     key.NameEscape,
-					Optional: key.ModCtrl | key.ModShift,
-				})
-				if !ok {
-					break
-				}
-				if ke, ok := ev.(key.Event); ok && ke.State == key.Press {
-					w.Perform(system.ActionClose)
-				}
-			}
+			paint.FillShape(gtx.Ops, view.CanvasBg, clip.Rect{Max: gtx.Constraints.Max}.Op())
 			dirs.Draw(gtx, th)
 			e.Frame(gtx.Ops)
 
 		case app.ConfigEvent:
-			if !e.Config.Focused {
+			if e.Config.Focused {
+				hadFocus = true
+			} else if hadFocus {
 				w.Perform(system.ActionClose)
 			}
 
 		case app.DestroyEvent:
 			return e.Err
 		}
+	}
+}
+
+func pushHistory(stack []string, p string) []string {
+	if len(stack) >= maxHistoryDepth {
+		copy(stack, stack[1:])
+		stack[len(stack)-1] = p
+		return stack
+	}
+	return append(stack, p)
+}
+
+func openExternal(path string) error {
+	switch runtime.GOOS {
+	case "windows":
+		return exec.Command("explorer", path).Start()
+	case "darwin":
+		return exec.Command("open", path).Start()
+	default:
+		return exec.Command("xdg-open", path).Start()
 	}
 }
