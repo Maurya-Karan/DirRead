@@ -1,6 +1,7 @@
 *.exe
-.gitignore
 *.syso
+*.zip
+.gitignore
 /internal/config
 /internal/hotkey
 /internal/config
@@ -9,5 +10,3 @@
 
 
 /internal/view/lockup
-
-/scripts
