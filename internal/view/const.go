@@ -13,12 +13,12 @@ const (
 	scrollbarLaneDp = 8
 	outerPadDp      = 8
 	secGapDp        = 4
-	masonryCols     = 4 // Change to 3, 4, 5, or 6 freely
+	masonryCols     = 5 // Change to 3, 4, 5, or 6 freely
 	masonryMaxRows  = 4
 	secCR           = 2
-	minWinWDp       = 300
-	maxWinWDp       = 1600
-	minWinHDp       = 100
+	minWinWDp       = 700
+	maxWinWDp       = 1440
+	minWinHDp       = 300
 	maxWinHDp       = 720
 
 	selNone   = -2

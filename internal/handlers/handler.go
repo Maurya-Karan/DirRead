@@ -18,27 +18,38 @@ import (
 
 const maxHistoryDepth = 32
 
-func Overlay(w *app.Window, th *material.Theme, paths []string) error {
+func Overlay(w *app.Window, th *material.Theme, dirs *view.DirTree) error {
 	var ops op.Ops
 
-	w.Perform(system.ActionCenter)
-	dirs := scanner.Scan(paths)
+	curW, curH := dirs.PreferredSize()
+	w.Option(app.Size(curW, curH))
+	w.Perform(system.ActionCenter) // center after sizing, not before
 
-	// Normalize to clean absolute paths so relative CLI args (e.g. ".") can step back.
-	for i, p := range dirs.Paths {
-		if abs, err := filepath.Abs(p); err == nil {
-			dirs.Paths[i] = filepath.Clean(abs)
-		} else {
-			dirs.Paths[i] = filepath.Clean(p)
+	resizeToFit := func() bool {
+		ww, wh := dirs.PreferredSize()
+
+		needGrow := ww > curW || wh > curH
+		tooEmpty := ww*wh < curW*curH*0.25
+
+		if !needGrow && !tooEmpty {
+			return false
 		}
-	}
 
-	ww, wh := dirs.PreferredSize()
-	w.Option(app.Size(ww, wh))
+		if tooEmpty {
+			curW, curH = ww, wh
+		} else {
+			curW, curH = max(curW, ww), max(curH, wh)
+		}
+
+		w.Option(app.Size(curW, curH))
+		if needGrow {
+			w.Perform(system.ActionCenter)
+		}
+		return true
+	}
 
 	forwardStack := make([][]string, len(dirs.Paths))
 
-	// Left-click folder / Enter -> traverse in-overlay.
 	dirs.OnTraverse = func(secIdx int, path string) {
 		if secIdx < 0 || secIdx >= len(dirs.Paths) {
 			return
@@ -54,7 +65,9 @@ func Overlay(w *app.Window, th *material.Theme, paths []string) error {
 		dirs.Dirs[secIdx] = dirItems
 		forwardStack[secIdx] = forwardStack[secIdx][:0]
 		dirs.ResetSectionSelection(secIdx, "")
-		w.Invalidate()
+		if !resizeToFit() {
+			w.Invalidate()
+		}
 	}
 
 	dirs.OnBack = func(secIdx int, path string) {
@@ -77,7 +90,9 @@ func Overlay(w *app.Window, th *material.Theme, paths []string) error {
 		dirs.Paths[secIdx] = parent
 		dirs.Dirs[secIdx] = dirItems
 		dirs.ResetSectionSelection(secIdx, filepath.Base(cleanPath))
-		w.Invalidate()
+		if !resizeToFit() {
+			w.Invalidate()
+		}
 	}
 
 	dirs.OnForward = func(secIdx int, path string) {
@@ -95,7 +110,9 @@ func Overlay(w *app.Window, th *material.Theme, paths []string) error {
 		dirs.Paths[secIdx] = nextPath
 		dirs.Dirs[secIdx] = dirItems
 		dirs.ResetSectionSelection(secIdx, "")
-		w.Invalidate()
+		if !resizeToFit() {
+			w.Invalidate()
+		}
 	}
 
 	// Right-click / Shift+Enter -> open externally in OS default app or file manager.

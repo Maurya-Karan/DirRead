@@ -5,6 +5,7 @@ import (
 	"dirread/internal/view"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"unicode"
 	"unicode/utf8"
@@ -18,6 +19,11 @@ func Scan(paths []string) *view.DirTree {
 		if err != nil {
 			continue
 		}
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		} else {
+			dir = filepath.Clean(dir)
+		}
 		validPaths = append(validPaths, dir)
 		sfolder = append(sfolder, entries)
 	}
@@ -28,8 +34,7 @@ func Scan(paths []string) *view.DirTree {
 	}
 }
 
-// ReadDir reads a directory and sorts folders before files case-insensitively
-// without per-comparison string allocations.
+// ReadDir reads a directory and sorts folders before files case-insensitively without per-comparison string allocations.
 func ReadDir(dir string) ([]view.CompactEntry, error) {
 	f, err := os.Open(dir)
 	if err != nil {

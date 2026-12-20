@@ -2,6 +2,8 @@ package cli
 
 import (
 	"dirread/internal/handlers"
+	"dirread/internal/scanner"
+	"dirread/internal/view"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,13 +37,22 @@ func CliComm() error {
 		}
 	}
 
-	th := material.NewTheme()
+	dirsCh := make(chan *view.DirTree, 1)
+	go func() {
+		dirsCh <- scanner.Scan(paths)
+	}()
+	thCh := make(chan *material.Theme, 1)
+	go func() {
+		thCh <- view.NewTheme()
+	}()
 
 	w := new(app.Window)
-	w.Option(app.Decorated(false))
-	w.Option(app.Title("DirRead"))
-	w.Option(app.MaxSize(unit.Dp(1600), unit.Dp(720)))
-	w.Option(app.MinSize(unit.Dp(300), unit.Dp(100)))
-
-	return handlers.Overlay(w, th, paths)
+	w.Option(
+		app.Decorated(false),
+		app.Title("DirRead"),
+		app.MaxSize(unit.Dp(1440), unit.Dp(720)),
+		app.MinSize(unit.Dp(300), unit.Dp(100)),
+		app.TopMost(true),
+	)
+	return handlers.Overlay(w, <-thCh, <-dirsCh)
 }
