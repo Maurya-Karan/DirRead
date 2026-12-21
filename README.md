@@ -1,33 +1,88 @@
-# Started working on cli dirread
+# dirread (`dls`)
 
-Mkfifo is showing error, maybe mkfifo doesn't exist, or doesn't work on windows.
+A visual `ls` for the terminal.
 
-i checked pipe doesn't work the same way as linux, slightly different.
+`dirread` spawns a fast, ephemeral native window directly from your shell to inspect one or multiple directories side-by-side. No background daemon, no Electron, no config files—just run `dls`, scan or grab what you need, hit `Esc`, and land right back in your terminal.
 
-For now, i want faster deployment so shfting to sockets. as they are similar in each os.
+![dirread demo](./assets/demo.gif)
 
-Tested sockets successfully.
+## Why?
 
-communication can work, but installations differ from each other and since i'll be using package managers, first i'll work with cli only.
+Terminal file listing usually forces a tradeoff: flat walls of text (`ls`, `eza`) or full-blown modal file managers (`yazi`, `lf`, `broot`) with their own keybindings and learning curves.
 
-Reading Directories from cli.
+`dirread` sits in the middle:
 
-removed goroutines as it works with command and doesn't need to exist in the background.
+- **Zero daemon:** Spawns on demand and exits completely when closed.
+- **Multi-folder view:** Inspect multiple paths side-by-side in a single window (`dls ./src ./tests ./docs`).
+- **Mouse + keyboard:** Click to dive into folders or copy paths, or stay on the keyboard with type-ahead jump and arrow navigation.
+- **Native & lightweight:** Single compiled Go binary using Gio UI with concurrent directory scanning.
+- **Cross-platform:** Works on Windows, Linux, and macOS.
 
-added middle click to go back
+## Usage
 
-now we can go forward and backward in sections.
-left click: copy path
-middle click: back (folder)
-right click: go inside folder
+```bash
+# Inspect the current directory
+dls
 
-However the boundaries of layout is set when it is launched, so it doesn't change with increased content.
+# Inspect a specific directory
+dls ./src
 
-cleaned directory,
+# Inspect multiple directories side-by-side
+dls ./cmd ./internal ./pkg
 
-Major overhaul: added keys and mouse shortcuts and colors.
+```
 
-minor optimizations and removed unnecessary burden of os.DirEntry.
+Both `dirread` and the shorter `dls` alias invoke the same binary.
+
+
+## Installation
+
+### Windows (PowerShell)
+
+Installs to `%LOCALAPPDATA%\Programs\dirread`, adds it to your User `PATH`, and links the `dls` alias:
+
+```powershell
+irm [https://raw.githubusercontent.com/](https://raw.githubusercontent.com/)Maurya-Karan/DirRead/main/scripts/install.ps1 | iex
+
+```
+
+### Linux / macOS
+
+Installs to `/usr/local/bin` (falling back to `~/.local/bin`) and symlinks `dls`:
+
+```bash
+curl -fsSL [https://raw.githubusercontent.com/](https://raw.githubusercontent.com/)Maurya-Karan/DirRead/main/scripts/install.sh | sh
+
+```
+
+### Build from Source
+
+Requires Go 1.22+ (and standard Gio UI system dependencies on Linux):
+
+```bash
+git clone [https://github.com/](https://github.com/)Maurya-Karan/DirRead.git
+cd dirread
+go build -o dirread .
+
+```
+
+## Uninstalling
+
+**Windows:**
+
+```powershell
+irm [https://raw.githubusercontent.com/](https://raw.githubusercontent.com/)Maurya-Karan/DirRead/main/scripts/uninstall.ps1 | iex
+
+```
+
+**Linux / macOS:**
+
+```bash
+curl -fsSL [https://raw.githubusercontent.com/](https://raw.githubusercontent.com/)Maurya-Karan/DirRead/main/scripts/uninstall.sh | sh
+
+```
+
+## Controls
 
 | Action | Mouse | Keyboard | Behavior |
 | --- | --- | --- | --- |
@@ -45,3 +100,11 @@ minor optimizations and removed unnecessary burden of os.DirEntry.
 
 
 * **Color cues:** Neutral slate highlights folder traversal, **Ice Blue** marks copy targets (folder lower 40% band, file tiles, header path pill), **Mint Green** confirms clipboard copies, and **Violet / Coral** indicate Type-Ahead match or miss.
+
+
+
+## License
+
+Licensed under the [GNU General Public License v3.0](https://www.google.com/search?q=LICENSE) (`GPL-3.0-only`).
+
+```
